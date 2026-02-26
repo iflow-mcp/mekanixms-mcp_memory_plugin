@@ -1,29 +1,34 @@
 from mcp.server.fastmcp import FastMCP
 import sqlite3
 from datetime import datetime
-from typing import List, Dict, Any, AsyncIterator
-from dataclasses import dataclass
-from contextlib import asynccontextmanager
-import json
+from typing import List, Dict, Any
 import os
 from dotenv import load_dotenv
+
+# Load environment variables
 load_dotenv()
 
 ENV_DB_PATH = os.getenv('MEMORY_DB_PATH')
 
-
 # Get the directory where this script is located
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+try:
+    SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+except:
+    SCRIPT_DIR = os.getcwd()
 
-DB_PATH = ENV_DB_PATH if os.path.exists(os.path.abspath(ENV_DB_PATH)) else os.path.join(SCRIPT_DIR, 'memory.db')
-
-@dataclass
-class MemoryContext:
-    db_path: str = DB_PATH
+# Default to memory.db in script directory
+DB_PATH = os.path.join(SCRIPT_DIR, 'memory.db')
+if ENV_DB_PATH and os.path.exists(os.path.abspath(ENV_DB_PATH)):
+    DB_PATH = os.path.abspath(ENV_DB_PATH)
 
 def initialize_database():
     """Create the database and table if they don't exist"""
     try:
+        # Ensure directory exists
+        db_dir = os.path.dirname(DB_PATH)
+        if db_dir and not os.path.exists(db_dir):
+            os.makedirs(db_dir, exist_ok=True)
+        
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         
@@ -41,18 +46,16 @@ def initialize_database():
         
         conn.commit()
         conn.close()
-        print(f"Database initialized successfully at {DB_PATH}")
+        return True
     except Exception as e:
         print(f"Error initializing database: {e}")
+        return False
 
-async def memory_lifespan(server: FastMCP) -> AsyncIterator[MemoryContext]:
-    """Manage memory system lifecycle"""
-    # Initialize database at startup
-    initialize_database()
-    context = MemoryContext()
-    yield context
+# Initialize database at module load
+initialize_database()
 
-mcp = FastMCP("Memory Manager", lifespan=memory_lifespan)
+# Create FastMCP server without lifespan
+mcp = FastMCP("Memory Manager")
 
 def get_db_connection():
     # Ensure database exists before connecting
@@ -85,20 +88,20 @@ def get_recent_memories(limit: int = 5, category: str = None) -> List[Dict[str, 
             cursor = conn.cursor()
             
             if category:
-                query = '''SELECT content, category, stored_at, access_count 
+                query = '''SELECT id, content, category, stored_at, access_count 
                           FROM memories 
                           WHERE category = ? 
                           ORDER BY stored_at DESC 
                           LIMIT ?'''
                 cursor.execute(query, (category, limit))
             else:
-                query = '''SELECT content, category, stored_at, access_count 
+                query = '''SELECT id, content, category, stored_at, access_count 
                           FROM memories 
                           ORDER BY stored_at DESC 
                           LIMIT ?'''
                 cursor.execute(query, (limit,))
             
-            columns = ['content', 'category', 'stored_at', 'access_count']
+            columns = ['id', 'content', 'category', 'stored_at', 'access_count']
             results = cursor.fetchall()
             
             # Update access count for retrieved memories
@@ -108,7 +111,7 @@ def get_recent_memories(limit: int = 5, category: str = None) -> List[Dict[str, 
                     '''UPDATE memories 
                        SET access_count = access_count + 1,
                            last_accessed = ? 
-                       WHERE content IN ({})'''.format(','.join(['?'] * len(memory_ids))),
+                       WHERE id IN ({})'''.format(','.join(['?'] * len(memory_ids))),
                     [datetime.now().isoformat()] + memory_ids
                 )
                 conn.commit()
@@ -163,7 +166,7 @@ def search_memories(query: str, limit: int = 5) -> List[Dict[str, Any]]:
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                '''SELECT content, category, stored_at, access_count 
+                '''SELECT id, content, category, stored_at, access_count 
                    FROM memories 
                    WHERE content LIKE ? 
                    ORDER BY stored_at DESC 
@@ -171,12 +174,16 @@ def search_memories(query: str, limit: int = 5) -> List[Dict[str, Any]]:
                 (f'%{query}%', limit)
             )
             
-            columns = ['content', 'category', 'stored_at', 'access_count']
+            columns = ['id', 'content', 'category', 'stored_at', 'access_count']
             results = cursor.fetchall()
             return [dict(zip(columns, row)) for row in results]
     except Exception as e:
         print(f"Error searching memories: {e}")
         return []
 
-if __name__ == "__main__":
+def main():
+    """Main entry point for uvx"""
     mcp.run()
+
+if __name__ == "__main__":
+    main()
